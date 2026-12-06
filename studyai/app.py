@@ -4,7 +4,7 @@ from brain import answer
 
 
 def chat(message, history):
-    return answer(message, history)
+    yield from answer(message, history)
 
 
 gr.ChatInterface(

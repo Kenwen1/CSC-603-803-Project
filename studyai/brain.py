@@ -1,7 +1,8 @@
 import re
+import threading
 import time
 
-from transformers import pipeline
+from transformers import StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer, pipeline
 
 from search import find_pieces
 
@@ -13,6 +14,17 @@ generator = pipeline(
 )
 
 MAX_HISTORY = 8  # how many past messages the tutor remembers
+_generate_lock = threading.Lock()
+
+
+class _StopWhenCancelled(StoppingCriteria):
+    """Lets the Gradio stop button end generation on the next token."""
+
+    def __init__(self, cancelled):
+        self.cancelled = cancelled
+
+    def __call__(self, input_ids, scores=None, **kwargs):
+        return self.cancelled.is_set()
 
 SYSTEM_PROMPT = """You are StudyAI, a friendly, conversational study partner for CSC603/803 (Generative AI: Fundamentals and Applications).
 
@@ -136,18 +148,87 @@ def answer(message, history=None):
     messages = [{"role": "system", "content": system_prompt}] + history
     messages.append({"role": "user", "content": user_turn})
 
-    result = generator(messages, max_new_tokens=500 if is_broad else 250, do_sample=True, temperature=0.4)
-    reply = result[0]["generated_text"][-1]["content"]
+    reply = ""
+    for reply in stream_reply(messages, max_new_tokens=500 if is_broad else 250):
+        yield reply
 
     if pieces:
         pages = sorted({(p["file"], p["page"]) for p in pieces})
         sources = [f"{f} (page {n})" for f, n in pages]
         reply += "\n\n**Related course pages:**\n- " + "\n- ".join(sources)
-    return reply
+        yield reply
+
+
+class _TokenStreamer(TextIteratorStreamer):
+    """Push every new token. The base streamer waits for a completed word, so a
+    short answer can sit in the buffer and show up all at once."""
+
+    def put(self, value):
+        if len(value.shape) > 1 and value.shape[0] > 1:
+            raise ValueError("TextStreamer only supports batch size 1")
+        if len(value.shape) > 1:
+            value = value[0]
+
+        if self.skip_prompt and self.next_tokens_are_prompt:
+            self.next_tokens_are_prompt = False
+            return
+
+        self.token_cache.extend(value.tolist())
+        text = self.tokenizer.decode(self.token_cache, **self.decode_kwargs)
+        new_text = text[self.print_len :]
+        self.print_len += len(new_text)
+        self.on_finalized_text(new_text)
+
+
+def stream_reply(messages, max_new_tokens):
+    """Yield the reply as it is generated, one growing string at a time."""
+    streamer = _TokenStreamer(
+        generator.tokenizer, skip_prompt=True, skip_special_tokens=True
+    )
+    cancelled = threading.Event()
+    errors = []
+
+    def run():
+        try:
+            generator(
+                messages,
+                streamer=streamer,
+                max_new_tokens=max_new_tokens,
+                do_sample=True,
+                temperature=0.4,
+                stopping_criteria=StoppingCriteriaList([_StopWhenCancelled(cancelled)]),
+            )
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            streamer.text_queue.put(streamer.stop_signal)
+
+    # One generation at a time. If the student hits stop, this call waits
+    # until the model actually exits before the next question starts.
+    with _generate_lock:
+        thread = threading.Thread(target=run)
+        thread.start()
+        reply = ""
+        try:
+            for new_text in streamer:
+                reply += new_text
+                if new_text:
+                    yield reply
+                    # Let Gradio send this chunk before the next token is pulled.
+                    time.sleep(0.01)
+        finally:
+            cancelled.set()
+            thread.join()
+    if errors:
+        raise errors[0]
 
 
 if __name__ == "__main__":
-    print(answer("What is a transformer?"))
+    shown = ""
+    for chunk in answer("What is a transformer?"):
+        print(chunk[len(shown):], end="", flush=True)
+        shown = chunk
+    print()
 
 
 #for time benchmarking
