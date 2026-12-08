@@ -74,9 +74,13 @@ gr.ChatInterface(
         text-align: center;
         margin: 0 0 0.25rem 0 !important;
     }
-    .column:has(h1) .prose,
-    .column:has(h1) .md {
+    .column:has(h1) > .block:not(.flex) .prose,
+    .column:has(h1) > .block:not(.flex) .md {
         text-align: center;
+    }
+    .column:has(h1) .bubble-wrap .prose,
+    .column:has(h1) .bubble-wrap .md {
+        text-align: left;
     }
     .column:has(h1) label.float {
         display: none !important;
