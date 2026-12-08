@@ -18,7 +18,7 @@ PAGE_BACKGROUND = f"url('{BACKGROUND}') center / cover no-repeat fixed"
 def chat(message, history):
     yield from answer(message, history)
 
-theme = gr.themes.Soft(primary_hue="indigo", neutral_hue="slate").set(
+theme = gr.themes.Default(primary_hue="indigo", neutral_hue="slate").set(
     body_background_fill=PAGE_BACKGROUND,
     body_background_fill_dark=PAGE_BACKGROUND,
 )
